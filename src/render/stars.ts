@@ -4,8 +4,17 @@
 
 import { AnchorArrays, StarArrays } from "../galaxy";
 import { createProgram, uniformLocations } from "./glutil";
-import { Mat4 } from "./mat";
+import { Mat4, Vec3 } from "./mat";
 import { anchorCoreFrag, starCoreFrag, starGlowFrag, starVert } from "./shaders";
+
+/** One expand/collapse animation over DFS ranges (v1.1 §2). */
+export interface AnimState {
+  starRange: [number, number];
+  lineRange: [number, number];
+  anchorRange: [number, number];
+  origin: Vec3;
+  t: number; // 0 = at origin/faded, 1 = in place
+}
 
 export interface RenderCtx {
   viewProj: Mat4;
@@ -21,6 +30,7 @@ export interface RenderCtx {
   hoverAmount: number; // critically damped 0..1 emphasis
   filterCategory: number; // -1 = none
   qualityLow: boolean;
+  anim: AnimState | null;
 }
 
 const UNIFS = [
@@ -36,6 +46,10 @@ const UNIFS = [
   "uIsAnchor",
   "uAnchorColor",
   "uFilterCategory",
+  "uAnimStart",
+  "uAnimEnd",
+  "uAnimT",
+  "uAnimOrigin",
 ];
 
 export class PointLayer {
@@ -46,6 +60,8 @@ export class PointLayer {
   private coreU: Record<string, WebGLUniformLocation | null>;
   private vao: WebGLVertexArrayObject | null = null;
   private flagsBuf: WebGLBuffer | null = null;
+  private visBuf: WebGLBuffer | null = null;
+  private altSizeBuf: WebGLBuffer | null = null;
   count = 0;
 
   constructor(
@@ -121,6 +137,19 @@ export class PointLayer {
       gl.vertexAttrib1f(4, 0);
     }
 
+    // Visibility (v1.1 §1). Default: everything visible until told otherwise.
+    const vis = new Uint8Array(count);
+    vis.fill(1);
+    this.visBuf = this.makeBuffer(vis, true);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.visBuf);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.UNSIGNED_BYTE, false, 0, 0);
+
+    // Condensed-star size (anchors only; stars keep the constant fallback).
+    gl.disableVertexAttribArray(6);
+    gl.vertexAttrib1f(6, 0);
+    this.altSizeBuf = null;
+
     gl.bindVertexArray(null);
   }
 
@@ -129,6 +158,25 @@ export class PointLayer {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.flagsBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, flags);
+  }
+
+  setVis(vis: Uint8Array): void {
+    if (!this.visBuf) return;
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.visBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, vis);
+  }
+
+  /** Per-anchor condensed size (v1.1 §1); call once after uploadAnchors. */
+  setAltSizes(sizes: Float32Array): void {
+    const gl = this.gl;
+    if (!this.vao) return;
+    gl.bindVertexArray(this.vao);
+    this.altSizeBuf = this.makeBuffer(sizes);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.altSizeBuf);
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 1, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
   }
 
   private setCommon(
@@ -150,6 +198,17 @@ export class PointLayer {
     gl.uniform1i(u.uIsAnchor, this.isAnchor ? 1 : 0);
     gl.uniform3f(u.uAnchorColor, ctx.anchorColor[0], ctx.anchorColor[1], ctx.anchorColor[2]);
     gl.uniform1i(u.uFilterCategory, ctx.filterCategory);
+    const anim = ctx.anim;
+    const range = anim ? (this.isAnchor ? anim.anchorRange : anim.starRange) : null;
+    gl.uniform1i(u.uAnimStart, range ? range[0] : -1);
+    gl.uniform1i(u.uAnimEnd, range ? range[1] : -1);
+    gl.uniform1f(u.uAnimT, anim ? anim.t : 1);
+    gl.uniform3f(
+      u.uAnimOrigin,
+      anim ? anim.origin[0] : 0,
+      anim ? anim.origin[1] : 0,
+      anim ? anim.origin[2] : 0
+    );
   }
 
   private hover(ctx: RenderCtx): number {

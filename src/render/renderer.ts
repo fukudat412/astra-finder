@@ -11,6 +11,9 @@ import { Ring } from "./ring";
 import { makeAnchors, makeStars, PointLayer, RenderCtx } from "./stars";
 import { Camera } from "./camera";
 import { Bloom } from "./bloom";
+import { Halos } from "./halo";
+import { HaloInfo } from "../expansion";
+import { AnimState } from "./stars";
 
 export interface Selection {
   kind: "star" | "anchor";
@@ -28,6 +31,7 @@ export class Renderer {
   private lines: Lines;
   private ring: Ring;
   private bloom: Bloom;
+  private halos: Halos;
 
   galaxy: GalaxyData | null = null;
   private palette = paletteLinear();
@@ -41,6 +45,10 @@ export class Renderer {
   hoverAnchor = -1;
   filterCategory = -1;
   selection: Selection | null = null;
+  /** Running expand/collapse animation (v1.1 §2); null when idle. */
+  anim: AnimState | null = null;
+  /** Faint persistent marker on the current-focus cluster (v1.1 §3). */
+  focusRing: { pos: Vec3; r: number } | null = null;
 
   onFrame?: (vp: Mat4, timeSec: number) => void;
 
@@ -70,6 +78,7 @@ export class Renderer {
     this.lines = new Lines(gl);
     this.ring = new Ring(gl);
     this.bloom = new Bloom(gl);
+    this.halos = new Halos(gl);
 
     this.resize();
   }
@@ -83,6 +92,24 @@ export class Renderer {
     this.selection = null;
     this.hoverStar = -1;
     this.hoverAnchor = -1;
+    this.anim = null;
+    this.focusRing = null;
+    this.halos.set([]);
+  }
+
+  /** Push the collapse-model visibility buffers to the GPU (v1.1 §1). */
+  setVisibility(stars: Uint8Array, lines: Uint8Array, anchors: Uint8Array): void {
+    this.stars.setVis(stars);
+    this.lines.setVis(lines);
+    this.anchors.setVis(anchors);
+  }
+
+  setAnchorAltSizes(sizes: Float32Array): void {
+    this.anchors.setAltSizes(sizes);
+  }
+
+  setHalos(halos: HaloInfo[]): void {
+    this.halos.set(halos);
   }
 
   private updateGalaxyLook(g: GalaxyData): void {
@@ -131,7 +158,8 @@ export class Renderer {
   }
 
   pixelRatio(): number {
-    return this.qualityLow ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    // v1.1 §4: cap High quality at 1.5 dpr — retina full-res buys little here.
+    return this.qualityLow ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
   }
 
   resize(): void {
@@ -184,6 +212,7 @@ export class Renderer {
       hoverAmount: this.hoverAmount,
       filterCategory: this.filterCategory,
       qualityLow: this.qualityLow,
+      anim: this.anim,
     };
 
     this.bloom.begin();
@@ -196,11 +225,25 @@ export class Renderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 
     if (this.showLines) this.lines.draw(ctx);
+    this.halos.draw(ctx);
 
     this.stars.drawGlow(ctx);
     this.anchors.drawGlow(ctx);
     this.stars.drawCore(ctx);
     this.anchors.drawCore(ctx);
+
+    if (this.focusRing) {
+      this.ring.drawStatic(
+        vp,
+        this.focusRing.pos,
+        this.camera.right(),
+        this.camera.up(),
+        this.focusRing.r * 1.05,
+        this.anchorColor,
+        0.95,
+        0.15
+      );
+    }
 
     if (this.selection) {
       const cat = this.selection.category;

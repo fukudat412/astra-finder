@@ -13,13 +13,19 @@ export interface PickResult {
 const STAR_RADIUS = 10;
 const ANCHOR_RADIUS = 14;
 
+export interface PickVisibility {
+  stars?: Uint8Array; // 0 = hidden (v1.1 §1)
+  anchors?: Uint8Array;
+}
+
 export function pick(
   g: GalaxyData,
   vp: Mat4,
   mx: number,
   my: number,
   cssW: number,
-  cssH: number
+  cssH: number,
+  vis?: PickVisibility
 ): PickResult | null {
   let bestD = Infinity;
   let bestZ = Infinity;
@@ -30,9 +36,11 @@ export function pick(
     count: number,
     nodeIds: Uint32Array,
     kind: "star" | "anchor",
-    radius: number
+    radius: number,
+    visible?: Uint8Array
   ) => {
     for (let i = 0; i < count; i++) {
+      if (visible && visible[i] === 0) continue;
       const c = transformPoint(vp, [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]);
       if (c[3] <= 0) continue; // behind the camera
       const inv = 1 / c[3];
@@ -50,7 +58,7 @@ export function pick(
   };
 
   // Anchors first so, at equal distance, the main star is easy to grab.
-  scan(g.anchors.position, g.anchors.count, g.anchors.node_id, "anchor", ANCHOR_RADIUS);
-  scan(g.stars.position, g.stars.count, g.stars.node_id, "star", STAR_RADIUS);
+  scan(g.anchors.position, g.anchors.count, g.anchors.node_id, "anchor", ANCHOR_RADIUS, vis?.anchors);
+  scan(g.stars.position, g.stars.count, g.stars.node_id, "star", STAR_RADIUS, vis?.stars);
   return best;
 }

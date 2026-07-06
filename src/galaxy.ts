@@ -27,6 +27,10 @@ export interface GalaxyNode {
   dir_count?: number;
   cluster?: { x: number; y: number; z: number; r: number };
   truncated?: boolean;
+  /** Dirs only (v1.1 §1): DFS-contiguous [start,end) into stars/lines/anchors. */
+  star_range?: [number, number];
+  line_range?: [number, number];
+  anchor_range?: [number, number];
 }
 
 export interface StarArrays {

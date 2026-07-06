@@ -10,6 +10,7 @@
     <canvas id="stage"></canvas>
     <header id="topbar" class="glass-bar">
       <div class="top-left">
+        <button id="btn-tree" class="icon-btn" title="ツリー (⌘1)">☰</button>
         <span class="brand">✦ ASTRA&nbsp;FINDER</span>
         <nav id="breadcrumb" class="breadcrumb"></nav>
       </div>
@@ -28,6 +29,11 @@
         <span id="trunc-badge" class="trunc-badge hidden">⚠ 一部のみ表示（150,000ファイル上限）</span>
       </div>
     </footer>
+    <!-- v1.1: tree panel / zoom slider / minimap -->
+    <aside id="tree" class="tree-panel"></aside>
+    <div id="zoomctl" class="zoomctl"></div>
+    <canvas id="minimap" class="minimap" width="160" height="120"></canvas>
+
     <aside id="panel" class="glass-panel"></aside>
     <div id="settings" class="glass-panel popover hidden"></div>
     <div id="tooltip" class="tooltip hidden"></div>

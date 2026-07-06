@@ -141,7 +141,7 @@ export class Camera {
   /** Wheel zoom that sucks the point under the cursor toward the target (§6.3).
    *  nx, ny are normalized device coords in [-1, 1]. */
   zoomAt(deltaY: number, nx: number, ny: number): void {
-    const zoomFactor = Math.exp(deltaY * 0.0012);
+    const zoomFactor = Math.exp(deltaY * 0.0022); // v1.1 §2: snappier wheel
     const tanF = Math.tan(FOV / 2);
     const fwd = this.forward();
     const rd = vnorm(
@@ -168,7 +168,7 @@ export class Camera {
   }
 
   /** Smoothly glide the target (and optionally distance) — keeps θ,φ (§6.4). */
-  focus(pos: Vec3, dist: number, dur = 0.8): void {
+  focus(pos: Vec3, dist: number, dur = 0.45): void {
     this.zoomActive = false;
     this.tween = {
       active: true,
@@ -182,9 +182,12 @@ export class Camera {
     this.resetIdle();
   }
 
-  /** Nudge the target a fraction of the way toward a star (§7.3). */
-  nudgeToward(pos: Vec3, frac = 0.3, dur = 0.5): void {
-    this.focus(vlerp(this.target, pos, frac), this.dist, dur);
+  /** Set distance with zero smoothing — the zoom slider drags this (v1.1 §2). */
+  setDistImmediate(d: number): void {
+    this.dist = clamp(d, DIST_MIN, DIST_MAX);
+    this.tween.active = false;
+    this.zoomActive = false;
+    this.resetIdle();
   }
 
   frameAll(): void {
@@ -192,7 +195,7 @@ export class Camera {
     const halfHorizontal = Math.atan(Math.tan(halfVertical) * this.aspect);
     const limitingFov = Math.min(halfVertical, halfHorizontal);
     const fitDist = (this.frameRadius / Math.tan(limitingFov)) * 1.18;
-    this.focus(this.frameCenter, clamp(fitDist, DIST_MIN, DIST_MAX), 0.95);
+    this.focus(this.frameCenter, clamp(fitDist, DIST_MIN, DIST_MAX), 0.6);
   }
 
   setFrameBounds(center: Vec3, radius: number): void {
@@ -217,7 +220,7 @@ export class Camera {
     }
 
     if (this.zoomActive) {
-      const omega = 18;
+      const omega = 30; // v1.1 §2: near-immediate wheel response
       const decay = Math.exp(-omega * dt);
       const distY = this.dist - this.zoomDistTarget;
       const distJ = this.zoomDistVelocity + omega * distY;

@@ -12,6 +12,7 @@
     <!-- Top bar -->
     <header id="topbar" class="glass-bar">
       <div class="top-left">
+        <button id="btn-tree" class="icon-btn" title="ツリー (⌘1)">☰</button>
         <span class="brand">✦ ASTRA&nbsp;FINDER</span>
         <nav id="breadcrumb" class="breadcrumb"></nav>
       </div>
@@ -34,6 +35,11 @@
     </footer>
 
     <!-- Info panel -->
+    <!-- v1.1: tree panel / zoom slider / minimap -->
+    <aside id="tree" class="tree-panel"></aside>
+    <div id="zoomctl" class="zoomctl hidden"></div>
+    <canvas id="minimap" class="minimap hidden" width="160" height="120"></canvas>
+
     <aside id="panel" class="glass-panel"></aside>
 
     <!-- Settings popover -->

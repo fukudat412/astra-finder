@@ -15,6 +15,7 @@ const TOGGLES: Toggle[] = [
   { key: "drift", label: "自動ドリフト" },
   { key: "includeHidden", label: "隠しファイル", rescanHint: true },
   { key: "qualityLow", label: "品質 Low（軽量）" },
+  { key: "showMinimap", label: "ミニマップ" },
 ];
 
 export class SettingsPanel {

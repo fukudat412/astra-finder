@@ -13,6 +13,8 @@ layout(location = 1) in float aSize;
 layout(location = 2) in float aCategory;
 layout(location = 3) in float aSeed;
 layout(location = 4) in float aFlags; // bit0 = search-matched
+layout(location = 5) in float aVis;  // 0 hidden, 1 normal, 2 condensed (v1.1 §1)
+layout(location = 6) in float aAltSize; // condensed-star size (anchors only)
 
 uniform mat4 uViewProj;
 uniform float uTime;
@@ -26,23 +28,44 @@ uniform vec3 uPalette[10];
 uniform int uIsAnchor;
 uniform vec3 uAnchorColor;
 uniform int uFilterCategory; // -1 = none; else dim other categories (legend hover)
+// Expand/collapse animation over one DFS range (v1.1 §2): vertices inside
+// [uAnimStart,uAnimEnd) scale+fade from uAnimOrigin as uAnimT goes 0→1.
+uniform int uAnimStart;
+uniform int uAnimEnd;
+uniform float uAnimT;
+uniform vec3 uAnimOrigin;
 
 out vec3 vColor;
 out float vBright;   // brightness multiplier
 out float vAlpha;    // alpha multiplier (search dim)
 
 void main() {
-  vec4 clip = uViewProj * vec4(aPos, 1.0);
+  if (aVis < 0.5) { // hidden: degenerate, clipped away
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vColor = vec3(0.0); vBright = 0.0; vAlpha = 0.0;
+    return;
+  }
+
+  vec3 pos = aPos;
+  float animFade = 1.0;
+  if (gl_VertexID >= uAnimStart && gl_VertexID < uAnimEnd) {
+    pos = mix(uAnimOrigin, aPos, uAnimT);
+    animFade = uAnimT;
+  }
+
+  vec4 clip = uViewProj * vec4(pos, 1.0);
   gl_Position = clip;
 
   float w2 = mix(0.6, 1.8, fract(aSeed * 7.31));
   float tw = 0.88 + 0.12 * sin(uTime * w2 + aSeed * 6.2832);
 
+  float size = (uIsAnchor == 1 && aVis > 1.5) ? aAltSize : aSize;
   float dist = max(clip.w, 0.5);
-  float sizePx = aSize * (0.95 + 0.05 * tw) * uPointScale * uPixelRatio * uFocalPx / dist;
+  float sizePx = size * (0.95 + 0.05 * tw) * uPointScale * uPixelRatio * uFocalPx / dist;
 
   float bright = tw;
-  float alpha = 1.0;
+  float alpha = animFade;
 
   bool matched = (int(aFlags) & 1) == 1;
   if (uSearchActive == 1) {
@@ -229,17 +252,35 @@ in vec3 aEnd;
 in float aCategory;
 in float aKind;   // 0=star-star MST, 1=anchor-anchor
 in float aAlpha;
+in float aVis;    // 0 hidden, 1 visible (v1.1 §1)
 uniform mat4 uViewProj;
 uniform vec2 uViewport;
 uniform float uPixelRatio;
 uniform vec3 uPalette[10];
 uniform vec3 uAnchorColor;
+uniform int uAnimStart;   // line-index range (gl_InstanceID) — v1.1 §2
+uniform int uAnimEnd;
+uniform float uAnimT;
+uniform vec3 uAnimOrigin;
 out vec4 vColor;
 out float vAcross;
 out float vAlong;
 void main() {
-  vec4 ca = uViewProj * vec4(aStart, 1.0);
-  vec4 cb = uViewProj * vec4(aEnd, 1.0);
+  if (aVis < 0.5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vColor = vec4(0.0); vAcross = 0.0; vAlong = 0.0;
+    return;
+  }
+  vec3 p0 = aStart;
+  vec3 p1 = aEnd;
+  float animFade = 1.0;
+  if (gl_InstanceID >= uAnimStart && gl_InstanceID < uAnimEnd) {
+    p0 = mix(uAnimOrigin, aStart, uAnimT);
+    p1 = mix(uAnimOrigin, aEnd, uAnimT);
+    animFade = uAnimT;
+  }
+  vec4 ca = uViewProj * vec4(p0, 1.0);
+  vec4 cb = uViewProj * vec4(p1, 1.0);
   float along = gl_VertexID >= 2 ? 1.0 : 0.0;
   float side = (gl_VertexID == 0 || gl_VertexID == 2) ? -1.0 : 1.0;
   vec2 aNdc = ca.xy / max(ca.w, 0.0001);
@@ -251,8 +292,8 @@ void main() {
   float halfWidth = 0.75 * uPixelRatio;
   clip.xy += normal * side * (halfWidth * 2.0 / uViewport) * clip.w;
   gl_Position = clip;
-  if (aKind < 0.5) vColor = vec4(uPalette[int(aCategory)], 0.16 * aAlpha);
-  else vColor = vec4(uAnchorColor, 0.09 * aAlpha);
+  if (aKind < 0.5) vColor = vec4(uPalette[int(aCategory)], 0.16 * aAlpha * animFade);
+  else vColor = vec4(uAnchorColor, 0.09 * aAlpha * animFade);
   vAcross = side;
   vAlong = along;
 }
@@ -329,6 +370,46 @@ void main() {
   vec3 color = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uIntensity;
   vec3 mapped = 1.0 - exp(-color * uExposure);
   outColor = vec4(mapped, 1.0);
+}
+`;
+
+// ---- condensed-dir halo disc (v1.1 §1) --------------------------------------
+// A faint category-tinted disc hinting "there is more inside" a collapsed dir.
+export const haloVert =
+  HEAD +
+  `
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in float aWorldR; // halo world radius (cluster.r * 0.6)
+layout(location = 2) in float aCategory;
+uniform mat4 uViewProj;
+uniform float uPixelRatio;
+uniform float uFocalPx;
+uniform vec3 uPalette[10];
+out vec3 vColor;
+out float vFade;
+void main() {
+  vec4 clip = uViewProj * vec4(aPos, 1.0);
+  gl_Position = clip;
+  float dist = max(clip.w, 0.5);
+  float px = aWorldR * 2.0 * uPixelRatio * uFocalPx / dist;
+  gl_PointSize = clamp(px, 4.0, 640.0);
+  // Close up, the hint has done its job — fade the disc out instead of
+  // flooding the view with giant translucent circles.
+  vFade = 1.0 - smoothstep(220.0, 560.0, px);
+  vColor = uPalette[int(aCategory)];
+}
+`;
+
+export const haloFrag =
+  HEAD +
+  `
+in vec3 vColor;
+in float vFade;
+out vec4 outColor;
+void main() {
+  float d = length(gl_PointCoord * 2.0 - 1.0);
+  float disc = 1.0 - smoothstep(0.7, 1.0, d);
+  outColor = vec4(vColor, disc * 0.06 * vFade);
 }
 `;
 

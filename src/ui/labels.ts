@@ -35,6 +35,8 @@ export class Labels {
   private infos: LabelInfo[] = [];
   visible = true;
   onLabelClick?: (nodeId: number) => void;
+  /** Collapse-model gate (v1.1 §1): 0 hidden, 1 normal, 2 condensed. */
+  visFn?: (nodeId: number) => number;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -87,6 +89,8 @@ export class Labels {
     // infos are importance-desc from the backend.
     for (const info of this.infos) {
       if (used >= MAX_VISIBLE) break;
+      const vis = this.visFn ? this.visFn(info.nodeId) : 1;
+      if (vis === 0) continue;
       const c = transformPoint(vp, [info.x, info.y, info.z]);
       if (c[3] <= 0) continue;
       const inv = 1 / c[3];
@@ -94,7 +98,10 @@ export class Labels {
       const sy = (1 - (c[1] * inv * 0.5 + 0.5)) * cssH;
       if (sx < -80 || sx > cssW + 80 || sy < -40 || sy > cssH + 40) continue;
 
-      const sr = (info.r * focalPx) / c[3];
+      // Condensed dirs are the overview's landmarks — let their labels pass the
+      // minimum-size gate even though the cluster renders as a single star.
+      let sr = (info.r * focalPx) / c[3];
+      if (vis === 2) sr = Math.max(sr, MIN_SR * 1.3);
       if (sr < MIN_SR || sr > maxSr) continue;
 
       // Fade near the range edges (±20%).

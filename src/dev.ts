@@ -6,9 +6,13 @@ import { toGalaxyData } from "./galaxy";
 import { Renderer } from "./render/renderer";
 import { pick } from "./render/picker";
 import { Vec3 } from "./render/mat";
+import { condensedSize, Expansion } from "./expansion";
 import { Hud } from "./ui/hud";
 import { Labels } from "./ui/labels";
 import { Panel } from "./ui/panel";
+import { Tree } from "./ui/tree";
+import { ZoomCtl } from "./ui/zoomctl";
+import { Minimap } from "./ui/minimap";
 
 const $ = (id: string) => document.getElementById(id)!;
 const canvas = $("stage") as HTMLCanvasElement;
@@ -23,11 +27,16 @@ const hud = new Hud({
   trunc: $("trunc-badge"),
 });
 const panel = new Panel($("panel"));
+const tree = new Tree($("tree"));
+const zoomCtl = new ZoomCtl($("zoomctl"), renderer.camera);
+const minimap = new Minimap($("minimap") as HTMLCanvasElement, renderer.camera);
 
 let frameCount = 0;
 let fpsStarted = performance.now();
 renderer.onFrame = (vp) => {
   labels.update(vp, canvas.clientWidth, canvas.clientHeight, camera.focalPx());
+  zoomCtl.update();
+  minimap.update();
   frameCount++;
   const elapsed = performance.now() - fpsStarted;
   if (elapsed >= 1000) {
@@ -43,6 +52,7 @@ if (q.has("theta")) camera.theta = parseFloat(q.get("theta")!);
 if (q.has("phi")) camera.phi = parseFloat(q.get("phi")!);
 if (q.has("dist")) camera.dist = parseFloat(q.get("dist")!);
 camera.driftEnabled = false;
+document.body.classList.add("tree-open"); // before first paint: no mid-slide screenshots
 
 async function boot() {
   const raw = await fetch("./galaxy.dev.json").then((r) => r.json());
@@ -51,6 +61,40 @@ async function boot() {
   labels.setGalaxy(g);
   hud.setGalaxy(g);
   panel.setGalaxy(g);
+
+  // v1.1 collapse model + navigation chrome, mirrored from main.ts.
+  const anchorByNode = new Map<number, number>();
+  for (let i = 0; i < g.anchors.count; i++) anchorByNode.set(g.anchors.node_id[i], i);
+  const expansion = new Expansion(g);
+  const pushVis = (): void => {
+    renderer.setVisibility(expansion.starVis, expansion.lineVis, expansion.anchorVis);
+    renderer.setHalos(expansion.halos());
+    tree.refresh();
+  };
+  expansion.onChange = pushVis;
+  const altSizes = new Float32Array(g.anchors.count);
+  for (let i = 0; i < g.anchors.count; i++) {
+    altSizes[i] = condensedSize(g.nodes[g.anchors.node_id[i]].bytes);
+  }
+  renderer.setAnchorAltSizes(altSizes);
+  labels.visFn = (nodeId) => {
+    const ai = anchorByNode.get(nodeId);
+    return ai === undefined ? 1 : expansion.anchorVis[ai];
+  };
+  tree.setGalaxy(g, expansion);
+  minimap.setGalaxy(g);
+  hud.setFocus(0);
+  if (q.get("expand") === "all") expansion.expandAll();
+  pushVis();
+  tree.onToggle = (id, on) => {
+    expansion.setExpanded(id, on);
+  };
+  tree.onRowClick = (id) => {
+    const c = g.nodes[id].cluster;
+    if (c) camera.focus([c.x, c.y, c.z], Math.max(c.r * 4, 60), 0.01);
+    hud.setFocus(id);
+    tree.setFocus(id);
+  };
 
   // Use the same bounds-aware framing path as the shipping app.
   if (!q.has("dist")) {
@@ -68,6 +112,7 @@ async function boot() {
   const sel = q.get("select");
   if (sel != null) {
     const i = parseInt(sel, 10);
+    expansion.expandAncestors(g.stars.node_id[i]); // may live in a collapsed dir
     const pos: Vec3 = [g.stars.position[i * 3], g.stars.position[i * 3 + 1], g.stars.position[i * 3 + 2]];
     renderer.selection = { kind: "star", index: i, pos, category: g.nodes[g.stars.node_id[i]].category };
     panel.show(g.stars.node_id[i]);
@@ -77,6 +122,7 @@ async function boot() {
   const focused = q.get("focus");
   if (focused != null) {
     const i = parseInt(focused, 10);
+    expansion.expandAncestors(g.stars.node_id[i]);
     const pos: Vec3 = [g.stars.position[i * 3], g.stars.position[i * 3 + 1], g.stars.position[i * 3 + 2]];
     camera.focus(pos, 220, 0.01);
   }

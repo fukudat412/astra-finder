@@ -39,12 +39,23 @@ export class Ring {
     time: number,
     color: [number, number, number]
   ): void {
-    const gl = this.gl;
     // Pulse: ring radius 0.72→0.9, alpha 0.8→0.3, period 1.6s (sin-eased).
     const phase = 0.5 + 0.5 * Math.sin((2 * Math.PI * time) / 1.6);
-    const ringR = 0.72 + 0.18 * phase;
-    const alpha = 0.8 - 0.5 * phase;
+    this.drawStatic(viewProj, center, right, up, size, color, 0.72 + 0.18 * phase, 0.8 - 0.5 * phase);
+  }
 
+  /** Non-pulsing ring — the current-focus marker (v1.1 §3). */
+  drawStatic(
+    viewProj: Mat4,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    size: number,
+    color: [number, number, number],
+    ringR: number,
+    alpha: number
+  ): void {
+    const gl = this.gl;
     gl.useProgram(this.prog);
     gl.uniformMatrix4fv(this.u.uViewProj, false, viewProj);
     gl.uniform3f(this.u.uCenter, center[0], center[1], center[2]);

@@ -9,6 +9,7 @@ export interface Settings {
   drift: boolean;
   includeHidden: boolean;
   qualityLow: boolean;
+  showMinimap: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +18,7 @@ export const DEFAULT_SETTINGS: Settings = {
   drift: true,
   includeHidden: false,
   qualityLow: false,
+  showMinimap: true,
 };
 
 const SETTINGS_KEY = "astra.settings";

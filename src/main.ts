@@ -15,6 +15,10 @@ import {
 import { Renderer } from "./render/renderer";
 import { pick, PickResult } from "./render/picker";
 import { Vec3 } from "./render/mat";
+import { condensedSize, Expansion } from "./expansion";
+import { Tree } from "./ui/tree";
+import { ZoomCtl } from "./ui/zoomctl";
+import { Minimap } from "./ui/minimap";
 import {
   AppMode,
   loadLastRoot,
@@ -61,12 +65,27 @@ const hud = new Hud({
 const panel = new Panel($("panel"));
 const search = new Search($("search") as HTMLInputElement, $("search-count"));
 const settingsPanel = new SettingsPanel($("settings"), settingsState);
+const tree = new Tree($("tree"));
+const zoomCtl = new ZoomCtl($("zoomctl"), renderer.camera);
+const minimapEl = $("minimap") as HTMLCanvasElement;
+const minimap = new Minimap(minimapEl, renderer.camera);
 
 let galaxy: GalaxyData | null = null;
 let mode: AppMode = "idle";
 let currentRoot: string | null = null;
 let starByNode = new Map<number, number>();
 let anchorByNode = new Map<number, number>();
+let expansion: Expansion | null = null;
+let focusDirId = 0;
+
+// One running expand/collapse spring (v1.1 §2). Last action wins.
+interface RunningAnim {
+  dirId: number;
+  mode: "expand" | "collapse";
+  t: number;
+  vel: number;
+}
+let runningAnim: RunningAnim | null = null;
 
 // ---- settings application --------------------------------------------------
 function applySettings(): void {
@@ -74,6 +93,8 @@ function applySettings(): void {
   renderer.qualityLow = settingsState.qualityLow;
   labels.visible = settingsState.showLabels;
   camera.driftEnabled = settingsState.drift;
+  minimap.visible = settingsState.showMinimap;
+  minimapEl.classList.toggle("hidden", !settingsState.showMinimap || mode !== "ready");
   saveSettings(settingsState);
   renderer.resize();
 }
@@ -82,7 +103,60 @@ applySettings();
 // ---- per-frame DOM overlays ------------------------------------------------
 renderer.onFrame = (vp) => {
   labels.update(vp, canvas.clientWidth, canvas.clientHeight, camera.focalPx());
+  zoomCtl.update();
+  if (mode === "ready") minimap.update();
+  stepAnim();
 };
+
+// Critically damped spring driving the expand/collapse animation (v1.1 §2).
+let animPrev = performance.now();
+function stepAnim(): void {
+  const now = performance.now();
+  const dt = Math.min((now - animPrev) / 1000, 0.05);
+  animPrev = now;
+  if (!runningAnim || !galaxy || !expansion) return;
+  const a = runningAnim;
+  const target = a.mode === "expand" ? 1 : 0;
+  const omega = a.mode === "expand" ? 16 : 23; // ≈350ms out, ≈250ms back
+  const y = a.t - target;
+  const j = a.vel + omega * y;
+  const decay = Math.exp(-omega * dt);
+  a.t = target + (y + j * dt) * decay;
+  a.vel = (a.vel - omega * j * dt) * decay;
+
+  const done = Math.abs(a.t - target) < 0.01 && Math.abs(a.vel) < 0.05;
+  if (done) {
+    if (a.mode === "collapse") expansion.setExpanded(a.dirId, false);
+    runningAnim = null;
+    renderer.anim = null;
+    return;
+  }
+  const node = galaxy.nodes[a.dirId];
+  if (!node.star_range || !node.line_range || !node.anchor_range || !node.cluster) {
+    runningAnim = null;
+    renderer.anim = null;
+    return;
+  }
+  renderer.anim = {
+    starRange: [node.star_range[0], node.star_range[1]],
+    lineRange: [node.line_range[0], node.line_range[1]],
+    // Skip the dir's own anchor: it *is* the condensed star and must not fade.
+    anchorRange: [node.anchor_range[0] + 1, node.anchor_range[1]],
+    origin: [node.cluster.x, node.cluster.y, node.cluster.z],
+    t: Math.max(0, Math.min(1, a.t)),
+  };
+}
+
+function startExpand(dirId: number): void {
+  if (!expansion) return;
+  expansion.setExpanded(dirId, true); // children become visible, then bloom out
+  runningAnim = { dirId, mode: "expand", t: 0.001, vel: 0 };
+}
+
+function startCollapse(dirId: number): void {
+  if (!expansion || dirId === 0) return;
+  runningAnim = { dirId, mode: "collapse", t: 1, vel: 0 }; // vis flips at the end
+}
 renderer.start();
 
 // ---- geometry helpers ------------------------------------------------------
@@ -101,8 +175,7 @@ function selectPick(p: PickResult): void {
   const node = galaxy.nodes[p.nodeId];
   const pos = p.kind === "star" ? starPos(p.index) : anchorPos(p.index);
   renderer.selection = { kind: p.kind, index: p.index, pos, category: node.category };
-  panel.show(p.nodeId);
-  camera.nudgeToward(pos, 0.3, 0.5);
+  panel.show(p.nodeId); // single click selects only (v1.1 §1) — no camera motion
 }
 
 function deselect(): void {
@@ -110,24 +183,80 @@ function deselect(): void {
   panel.hide();
 }
 
-function focusNode(nodeId: number): void {
+/** Update the current-location trio: breadcrumb, tree highlight, focus ring. */
+function setFocusDir(nodeId: number): void {
   if (!galaxy) return;
+  focusDirId = nodeId;
+  hud.setFocus(nodeId);
+  tree.setFocus(nodeId);
+  const c = galaxy.nodes[nodeId].cluster;
+  renderer.focusRing = nodeId !== 0 && c ? { pos: [c.x, c.y, c.z], r: c.r } : null;
+}
+
+function fitDir(nodeId: number): void {
+  if (!galaxy) return;
+  const c = galaxy.nodes[nodeId].cluster;
+  if (c) camera.focus([c.x, c.y, c.z], Math.max(c.r * 4, 60), 0.45);
+  else camera.frameAll();
+}
+
+function focusNode(nodeId: number): void {
+  if (!galaxy || !expansion) return;
   const node = galaxy.nodes[nodeId];
   if (node.kind === 1 && node.cluster) {
-    camera.focus([node.cluster.x, node.cluster.y, node.cluster.z], Math.max(node.cluster.r * 4, 60), 0.8);
+    expansion.expandAncestors(nodeId);
+    setFocusDir(nodeId);
+    fitDir(nodeId);
   } else {
+    expansion.expandAncestors(nodeId);
     const si = starByNode.get(nodeId);
-    if (si !== undefined) camera.focus(starPos(si), 60, 0.8);
+    if (si !== undefined) camera.focus(starPos(si), 60, 0.45);
+    if (node.parent != null) setFocusDir(node.parent);
   }
 }
 
 function focusStarIndex(i: number): void {
-  if (!galaxy) return;
+  if (!galaxy || !expansion) return;
   const nodeId = galaxy.stars.node_id[i];
   const node = galaxy.nodes[nodeId];
+  expansion.expandAncestors(nodeId); // search jumps may land in collapsed dirs
   renderer.selection = { kind: "star", index: i, pos: starPos(i), category: node.category };
   panel.show(nodeId);
-  camera.focus(starPos(i), 60, 0.8);
+  camera.focus(starPos(i), 60, 0.45);
+  if (node.parent != null) setFocusDir(node.parent);
+}
+
+/** Breadcrumb / tree navigation: fold the branch below the target, then fit. */
+function navigateTo(nodeId: number): void {
+  if (!galaxy || !expansion) return;
+  // Collapse every expanded dir strictly between the old focus and the target.
+  let cur: number | null = focusDirId;
+  const toCollapse: number[] = [];
+  while (cur != null && cur !== nodeId) {
+    toCollapse.push(cur);
+    cur = galaxy.nodes[cur].parent;
+  }
+  if (cur === nodeId) {
+    for (const d of toCollapse) expansion.expanded[d] = 0;
+    if (toCollapse.length > 0) expansion.recompute();
+  } else {
+    expansion.expandAncestors(nodeId);
+  }
+  setFocusDir(nodeId);
+  fitDir(nodeId);
+}
+
+/** Backspace / empty double-click: fold the current dir, step up (v1.1 §1). */
+function goUpOneLevel(): void {
+  if (!galaxy || !expansion) return;
+  if (focusDirId === 0) {
+    camera.frameAll();
+    return;
+  }
+  const parent = galaxy.nodes[focusDirId].parent ?? 0;
+  startCollapse(focusDirId);
+  setFocusDir(parent);
+  fitDir(parent);
 }
 
 // ---- scan flow -------------------------------------------------------------
@@ -161,6 +290,33 @@ function onGalaxyReady(g: GalaxyData, path: string): void {
   hud.setGalaxy(g);
   panel.setGalaxy(g);
   search.setGalaxy(g);
+
+  // Collapse model (v1.1 §1): initial state depth ≤ 1 expanded.
+  runningAnim = null;
+  expansion = new Expansion(g);
+  expansion.onChange = () => {
+    if (!expansion) return;
+    renderer.setVisibility(expansion.starVis, expansion.lineVis, expansion.anchorVis);
+    renderer.setHalos(expansion.halos());
+    tree.refresh();
+  };
+  const altSizes = new Float32Array(g.anchors.count);
+  for (let i = 0; i < g.anchors.count; i++) {
+    altSizes[i] = condensedSize(g.nodes[g.anchors.node_id[i]].bytes);
+  }
+  renderer.setAnchorAltSizes(altSizes);
+  renderer.setVisibility(expansion.starVis, expansion.lineVis, expansion.anchorVis);
+  renderer.setHalos(expansion.halos());
+  labels.visFn = (nodeId) => {
+    const ai = anchorByNode.get(nodeId);
+    return ai === undefined || !expansion ? 1 : expansion.anchorVis[ai];
+  };
+  tree.setGalaxy(g, expansion);
+  minimap.setGalaxy(g);
+  document.body.classList.add("tree-open");
+  $("zoomctl").classList.remove("hidden");
+  minimapEl.classList.toggle("hidden", !settingsState.showMinimap);
+  setFocusDir(0);
 
   saveLastRoot(path);
   mode = "ready";
@@ -227,10 +383,27 @@ document.addEventListener("click", (e) => {
   }
 });
 
-hud.onRootClick = () => camera.frameAll();
+hud.onCrumbClick = (nodeId) => navigateTo(nodeId);
 hud.onLegendHover = (cat) => {
   renderer.filterCategory = cat ?? -1;
 };
+
+tree.onRowClick = (nodeId) => {
+  navigateTo(nodeId);
+};
+tree.onToggle = (nodeId, expand) => {
+  if (expand) startExpand(nodeId);
+  else startCollapse(nodeId);
+  setFocusDir(nodeId);
+};
+
+minimap.onJump = (x, z) => {
+  camera.focus([x, 0, z], camera.dist, 0.45);
+};
+
+$("btn-tree").addEventListener("click", () => {
+  document.body.classList.toggle("tree-open");
+});
 
 labels.onLabelClick = (nodeId) => {
   focusNode(nodeId);
@@ -300,17 +473,35 @@ canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
-    const nx = (e.clientX / canvas.clientWidth) * 2 - 1;
-    const ny = 1 - (e.clientY / canvas.clientHeight) * 2;
-    camera.zoomAt(e.deltaY, nx, ny);
+    const rect = canvas.getBoundingClientRect();
+    const nx = ((e.clientX - rect.left) / canvas.clientWidth) * 2 - 1;
+    const ny = 1 - ((e.clientY - rect.top) / canvas.clientHeight) * 2;
+    camera.zoomAt(e.ctrlKey ? e.deltaY * 1.5 : e.deltaY, nx, ny); // pinch ×1.5 (v1.1 §2)
   },
   { passive: false }
 );
 
 canvas.addEventListener("dblclick", (e) => {
-  if (!galaxy) return;
+  if (!galaxy || !expansion) return;
   const p = pickAt(e.clientX, e.clientY);
-  if (p) {
+  if (!p) {
+    goUpOneLevel(); // empty double-click = one level up (v1.1 §1)
+    return;
+  }
+  const node = galaxy.nodes[p.nodeId];
+  if (node.kind === 1) {
+    if (!expansion.isExpanded(p.nodeId)) {
+      startExpand(p.nodeId);
+      setFocusDir(p.nodeId);
+      fitDir(p.nodeId);
+    } else {
+      const parent = node.parent ?? 0;
+      startCollapse(p.nodeId);
+      setFocusDir(parent);
+      fitDir(parent);
+    }
+  } else {
+    // Files keep the v1.0 affordance: reveal in Finder.
     const path = nodePath(galaxy.nodes, p.nodeId);
     revealInFinder(path).catch((err) => showToast(String(err)));
   }
@@ -326,7 +517,15 @@ function handleClick(mx: number, my: number): void {
 function pickAt(mx: number, my: number): PickResult | null {
   if (!galaxy) return null;
   const rect = canvas.getBoundingClientRect();
-  return pick(galaxy, camera.viewProj(), mx - rect.left, my - rect.top, canvas.clientWidth, canvas.clientHeight);
+  return pick(
+    galaxy,
+    camera.viewProj(),
+    mx - rect.left,
+    my - rect.top,
+    canvas.clientWidth,
+    canvas.clientHeight,
+    expansion ? { stars: expansion.starVis, anchors: expansion.anchorVis } : undefined
+  );
 }
 
 // ---- hover (throttled to rAF) ---------------------------------------------
@@ -395,6 +594,16 @@ window.addEventListener("keydown", (e) => {
     search.focusInput();
   } else if ((e.key === "f" || e.key === "F") && !typing) {
     camera.frameAll();
+  } else if (e.key === "Backspace" && !typing) {
+    e.preventDefault();
+    goUpOneLevel();
+  } else if (e.key === "1" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    document.body.classList.toggle("tree-open");
+  } else if (e.key === "+" && !typing) {
+    camera.setDistImmediate(camera.dist * 0.7);
+  } else if (e.key === "-" && !typing) {
+    camera.setDistImmediate(camera.dist * 1.43);
   } else if (e.key === "Escape") {
     if (renderer.selection) deselect();
   }

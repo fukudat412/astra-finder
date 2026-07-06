@@ -11,6 +11,7 @@ export class Lines {
   private prog: WebGLProgram;
   private vao: WebGLVertexArrayObject | null = null;
   private u: Record<string, WebGLUniformLocation | null>;
+  private visBuf: WebGLBuffer | null = null;
   private count = 0;
 
   constructor(gl: WebGL2RenderingContext) {
@@ -18,6 +19,7 @@ export class Lines {
     this.prog = createProgram(gl, lineVert, lineFrag);
     this.u = uniformLocations(gl, this.prog, [
       "uViewProj", "uViewport", "uPixelRatio", "uPalette", "uAnchorColor",
+      "uAnimStart", "uAnimEnd", "uAnimT", "uAnimOrigin",
     ]);
   }
 
@@ -68,7 +70,26 @@ export class Lines {
     this.instanceAttrib("aCategory", cat, 1);
     this.instanceAttrib("aKind", kind, 1);
     this.instanceAttrib("aAlpha", alpha, 1);
+    // Per-line visibility (v1.1 §1), dynamic.
+    const visLoc = gl.getAttribLocation(this.prog, "aVis");
+    const vis = new Uint8Array(count);
+    vis.fill(1);
+    this.visBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.visBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, vis, gl.DYNAMIC_DRAW);
+    if (visLoc >= 0) {
+      gl.enableVertexAttribArray(visLoc);
+      gl.vertexAttribPointer(visLoc, 1, gl.UNSIGNED_BYTE, false, 0, 0);
+      gl.vertexAttribDivisor(visLoc, 1);
+    }
     gl.bindVertexArray(null);
+  }
+
+  setVis(vis: Uint8Array): void {
+    if (!this.visBuf) return;
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.visBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, vis);
   }
 
   draw(ctx: RenderCtx): void {
@@ -80,6 +101,16 @@ export class Lines {
     gl.uniform1f(this.u.uPixelRatio, ctx.pixelRatio);
     gl.uniform3fv(this.u.uPalette, ctx.palette);
     gl.uniform3f(this.u.uAnchorColor, ctx.anchorColor[0], ctx.anchorColor[1], ctx.anchorColor[2]);
+    const anim = ctx.anim;
+    gl.uniform1i(this.u.uAnimStart, anim ? anim.lineRange[0] : -1);
+    gl.uniform1i(this.u.uAnimEnd, anim ? anim.lineRange[1] : -1);
+    gl.uniform1f(this.u.uAnimT, anim ? anim.t : 1);
+    gl.uniform3f(
+      this.u.uAnimOrigin,
+      anim ? anim.origin[0] : 0,
+      anim ? anim.origin[1] : 0,
+      anim ? anim.origin[2] : 0
+    );
     gl.bindVertexArray(this.vao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     gl.bindVertexArray(null);

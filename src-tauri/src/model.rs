@@ -84,6 +84,17 @@ pub struct Node {
     pub cluster: Option<Cluster>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// Dirs only: [start,end) star indices of the whole subtree (DFS-contiguous,
+    /// v1.1 §1). Drives per-star visibility on collapse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub star_range: Option<[u32; 2]>,
+    /// Dirs only: [start,end) line indices of the whole subtree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_range: Option<[u32; 2]>,
+    /// Dirs only: [start,end) anchor indices of the subtree; start is this dir's
+    /// own anchor (pre-order), so collapse hides (start+1..end).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_range: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Default, Serialize)]

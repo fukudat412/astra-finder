@@ -286,6 +286,83 @@ fn label_importance(bytes: u64, depth: u32) -> f32 {
 const MAX_LABELS: usize = 120;
 const MST_CAP: usize = 48;
 
+/// Emit one dir's anchor, lines, and direct file stars, then recurse into its
+/// child dirs, so every dir's subtree occupies DFS-contiguous ranges of the
+/// stars / lines / anchors arrays (v1.1 §1). Ranges are written into `nodes`.
+fn emit_dir(
+    arena: &[RawNode],
+    dir_idx: usize,
+    nodes: &mut [Node],
+    stars: &mut Stars,
+    anchors: &mut Anchors,
+    lines: &mut Lines,
+) {
+    let node = &arena[dir_idx];
+    let anchor_start = anchors.node_id.len() as u32;
+    let star_start = stars.node_id.len() as u32;
+    let line_start = lines.kind.len() as u32;
+
+    anchors.node_id.push(dir_idx as u32);
+    anchors.position.extend_from_slice(&node.pos);
+    anchors.size.push(anchor_size(node.file_count_recursive));
+    anchors.seed.push(hash01(&format!("{}a", node.abs_path)));
+
+    // parent → child anchor lines (kind 1)
+    for &cj in &node.children {
+        if arena[cj].is_dir {
+            lines.position.extend_from_slice(&node.pos);
+            lines.position.extend_from_slice(&arena[cj].pos);
+            lines.category.push(arena[cj].category);
+            lines.kind.push(1);
+        }
+    }
+
+    // MST over direct file stars (kind 0)
+    let mut file_children: Vec<usize> =
+        node.children.iter().copied().filter(|&c| !arena[c].is_dir).collect();
+    if file_children.len() >= 2 {
+        if file_children.len() > MST_CAP {
+            file_children.sort_by(|&a, &b| {
+                arena[b]
+                    .own_bytes
+                    .cmp(&arena[a].own_bytes)
+                    .then_with(|| arena[a].abs_path.cmp(&arena[b].abs_path))
+            });
+            file_children.truncate(MST_CAP);
+        }
+        let pts: Vec<V3> = file_children.iter().map(|&c| arena[c].pos).collect();
+        for (a, b) in mst::mst(&pts) {
+            lines.position.extend_from_slice(&pts[a as usize]);
+            lines.position.extend_from_slice(&pts[b as usize]);
+            lines.category.push(node.category);
+            lines.kind.push(0);
+        }
+    }
+
+    // direct file stars
+    for &cj in &node.children {
+        let child = &arena[cj];
+        if !child.is_dir {
+            stars.node_id.push(cj as u32);
+            stars.position.extend_from_slice(&child.pos);
+            stars.size.push(star_size(child.own_bytes));
+            stars.category.push(child.category);
+            stars.seed.push(hash01(&child.abs_path));
+        }
+    }
+
+    // recurse: child dirs
+    for &cj in &node.children {
+        if arena[cj].is_dir {
+            emit_dir(arena, cj, nodes, stars, anchors, lines);
+        }
+    }
+
+    nodes[dir_idx].star_range = Some([star_start, stars.node_id.len() as u32]);
+    nodes[dir_idx].line_range = Some([line_start, lines.kind.len() as u32]);
+    nodes[dir_idx].anchor_range = Some([anchor_start, anchors.node_id.len() as u32]);
+}
+
 /// Build the GPU-ready `Galaxy` payload from a laid-out arena (DESIGN §4.7).
 /// `meta` carries root info / timings; counts are filled here.
 pub fn build_galaxy(arena: &[RawNode], mut meta: Meta) -> Galaxy {
@@ -298,14 +375,14 @@ pub fn build_galaxy(arena: &[RawNode], mut meta: Meta) -> Galaxy {
     let mut file_count = 0u32;
     let mut dir_count = 0u32;
 
+    // Node table in arena order (index === id); ranges are filled by emit_dir.
     for (i, node) in arena.iter().enumerate() {
         if node.is_dir {
             dir_count += 1;
+            label_pool.push((i, label_importance(node.total_bytes, node.depth)));
         } else {
             file_count += 1;
         }
-
-        // node record
         nodes.push(Node {
             id: i as u32,
             parent: node.parent.map(|p| p as u32),
@@ -340,53 +417,15 @@ pub fn build_galaxy(arena: &[RawNode], mut meta: Meta) -> Galaxy {
                 None
             },
             truncated: if node.truncated { Some(true) } else { None },
+            star_range: None,
+            line_range: None,
+            anchor_range: None,
         });
+    }
 
-        if node.is_dir {
-            anchors.node_id.push(i as u32);
-            anchors.position.extend_from_slice(&node.pos);
-            anchors.size.push(anchor_size(node.file_count_recursive));
-            anchors.seed.push(hash01(&format!("{}a", node.abs_path)));
-            label_pool.push((i, label_importance(node.total_bytes, node.depth)));
-
-            // parent → child anchor lines (kind 1)
-            for &cj in &node.children {
-                if arena[cj].is_dir {
-                    lines.position.extend_from_slice(&node.pos);
-                    lines.position.extend_from_slice(&arena[cj].pos);
-                    lines.category.push(arena[cj].category);
-                    lines.kind.push(1);
-                }
-            }
-
-            // MST over direct file stars (kind 0)
-            let mut file_children: Vec<usize> =
-                node.children.iter().copied().filter(|&c| !arena[c].is_dir).collect();
-            if file_children.len() >= 2 {
-                if file_children.len() > MST_CAP {
-                    file_children.sort_by(|&a, &b| {
-                        arena[b]
-                            .own_bytes
-                            .cmp(&arena[a].own_bytes)
-                            .then_with(|| arena[a].abs_path.cmp(&arena[b].abs_path))
-                    });
-                    file_children.truncate(MST_CAP);
-                }
-                let pts: Vec<V3> = file_children.iter().map(|&c| arena[c].pos).collect();
-                for (a, b) in mst::mst(&pts) {
-                    lines.position.extend_from_slice(&pts[a as usize]);
-                    lines.position.extend_from_slice(&pts[b as usize]);
-                    lines.category.push(node.category);
-                    lines.kind.push(0);
-                }
-            }
-        } else {
-            stars.node_id.push(i as u32);
-            stars.position.extend_from_slice(&node.pos);
-            stars.size.push(star_size(node.own_bytes));
-            stars.category.push(node.category);
-            stars.seed.push(hash01(&node.abs_path));
-        }
+    // GPU arrays in DFS order so each dir's subtree is a contiguous range.
+    if !arena.is_empty() && arena[0].is_dir {
+        emit_dir(arena, 0, &mut nodes, &mut stars, &mut anchors, &mut lines);
     }
 
     stars.count = stars.node_id.len() as u32;
@@ -502,6 +541,68 @@ mod tests {
             for j in (i + 1)..centers.len() {
                 let d = dist(centers[i], centers[j]);
                 assert!(d >= radii[i] + radii[j] + 17.9, "pair {i},{j}: dist {d}");
+            }
+        }
+    }
+
+    // ---- v1.1 §1: DFS-contiguous subtree ranges ----
+    #[test]
+    fn subtree_ranges_are_contiguous_and_nested() {
+        let mut a = synthetic_tree();
+        layout(&mut a);
+        let g = build_galaxy(&a, Meta::default());
+
+        let range = |id: usize, f: fn(&Node) -> Option<[u32; 2]>| f(&g.nodes[id]).unwrap();
+        let root_sr = range(0, |n| n.star_range);
+        let root_lr = range(0, |n| n.line_range);
+        let root_ar = range(0, |n| n.anchor_range);
+
+        // Root ranges cover every emitted element.
+        assert_eq!(root_sr, [0, g.stars.count]);
+        assert_eq!(root_lr, [0, g.lines.count]);
+        assert_eq!(root_ar, [0, g.anchors.count]);
+
+        let dirs: Vec<usize> = g
+            .nodes
+            .iter()
+            .filter(|n| n.kind == 1)
+            .map(|n| n.id as usize)
+            .collect();
+        for &d in &dirs {
+            let sr = range(d, |n| n.star_range);
+            let lr = range(d, |n| n.line_range);
+            let ar = range(d, |n| n.anchor_range);
+            assert!(sr[0] <= sr[1] && lr[0] <= lr[1] && ar[0] < ar[1], "dir {d} range order");
+            // The dir's own anchor sits at the start of its anchor range (pre-order).
+            assert_eq!(g.anchors.node_id[ar[0] as usize], d as u32, "dir {d} own anchor first");
+            // Every star in the range belongs to the subtree (walk parents up to d).
+            for s in sr[0]..sr[1] {
+                let mut cur = g.stars.node_id[s as usize] as usize;
+                let mut inside = false;
+                while let Some(p) = g.nodes[cur].parent {
+                    if p as usize == d {
+                        inside = true;
+                        break;
+                    }
+                    cur = p as usize;
+                }
+                assert!(inside || d == 0, "star {s} outside dir {d} subtree");
+            }
+            // Child ranges nest inside the parent; siblings do not overlap.
+            for &c in &dirs {
+                if g.nodes[c].parent == Some(d as u32) {
+                    let cs = range(c, |n| n.star_range);
+                    assert!(cs[0] >= sr[0] && cs[1] <= sr[1], "child {c} star range not nested in {d}");
+                    for &c2 in &dirs {
+                        if c2 != c && g.nodes[c2].parent == Some(d as u32) {
+                            let cs2 = range(c2, |n| n.star_range);
+                            assert!(
+                                cs[1] <= cs2[0] || cs2[1] <= cs[0],
+                                "sibling star ranges overlap: {c} vs {c2}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

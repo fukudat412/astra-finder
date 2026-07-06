@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Astra Finder</title>
+    <link rel="stylesheet" href="./ui/styles.css" />
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+
+    <!-- Top bar -->
+    <header id="topbar" class="glass-bar">
+      <div class="top-left">
+        <span class="brand">✦ ASTRA&nbsp;FINDER</span>
+        <nav id="breadcrumb" class="breadcrumb"></nav>
+      </div>
+      <div class="top-right">
+        <input id="search" class="search-box" type="text" placeholder="検索  /" spellcheck="false" />
+        <span id="search-count" class="search-count"></span>
+        <button id="btn-settings" class="icon-btn" title="設定">⚙</button>
+        <button id="btn-open" class="pill-btn">フォルダを選択…</button>
+      </div>
+    </header>
+
+    <!-- Bottom bar -->
+    <footer id="bottombar" class="glass-bar">
+      <div id="legend" class="legend"></div>
+      <div id="stats" class="stats"></div>
+      <div class="help">
+        <span id="help-text">drag 回転 · scroll ズーム · click 選択</span>
+        <span id="trunc-badge" class="trunc-badge hidden">⚠ 一部のみ表示（150,000ファイル上限）</span>
+      </div>
+    </footer>
+
+    <!-- Info panel -->
+    <aside id="panel" class="glass-panel"></aside>
+
+    <!-- Settings popover -->
+    <div id="settings" class="glass-panel popover hidden"></div>
+
+    <!-- Tooltip -->
+    <div id="tooltip" class="tooltip hidden"></div>
+
+    <!-- Folder labels layer -->
+    <div id="labels" class="labels-layer"></div>
+
+    <!-- Center card: empty state / scanning -->
+    <div id="card-wrap" class="card-wrap">
+      <div id="card" class="glass-card"></div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast hidden"></div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
